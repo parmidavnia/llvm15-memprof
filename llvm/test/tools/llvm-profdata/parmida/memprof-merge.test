@@ -1,0 +1,12 @@
+REQUIRES: x86_64-linux, enable_parmida_macro
+
+Merge the original instrumentation profile with the version-3 memory profile.
+As in the upstream test, check the ordinary instrumentation counters afterward.
+
+RUN: llvm-profdata merge %p/../Inputs/basic.profraw %p/Inputs/basic.memprofraw --profiled-binary %p/Inputs/basic.memprofexe -o %t.prof
+RUN: llvm-profdata show %t.prof | FileCheck %s
+
+CHECK: Instrumentation level: IR  entry_first = 0
+CHECK: Total functions: 1
+CHECK: Maximum function count: 1
+CHECK: Maximum internal block count: 0

@@ -2,6 +2,22 @@
 
 cmake_minimum_required(VERSION 3.13.4)
 
+# One switch selects matching compiler, linker, reader and runtime definitions.
+# Define it directory-wide so shared profile headers have the same layout in
+# libraries, command-line tools and unit tests. Standalone compiler-rt uses the
+# same option; separately configured builds must select the same value.
+option(ParmidaMacroDSO "Enable Parmida's PIE/build-ID and multi-DSO MemProf extensions" ON)
+if(ParmidaMacroDSO)
+  add_compile_definitions(ParmidaMacroDSO=1)
+else()
+  add_compile_definitions(ParmidaMacroDSO=0)
+endif()
+if(ParmidaMacroDSO) # ParmidaMacroDSO
+
+option(LLVM_ENABLE_CUSTOM_MEMPROF
+  "Enable the custom MemProf mock in LLVM and Clang" OFF)
+endif() # ParmidaMacroDSO
+
 # CMP0114: ExternalProject step targets fully adopt their steps.
 # New in CMake 3.19: https://cmake.org/cmake/help/latest/policy/CMP0114.html
 if(POLICY CMP0114)

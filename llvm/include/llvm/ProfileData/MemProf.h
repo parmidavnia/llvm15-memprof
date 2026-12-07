@@ -142,8 +142,14 @@ struct Frame {
   // A uuid (uint64_t) identifying the function. It is obtained by
   // llvm::md5(FunctionName) which returns the lower 64 bits.
   GlobalValue::GUID Function;
+#if ParmidaMacroDSO
+  // Optional display name, populated when the raw reader is asked to retain
+  // names. The indexed frame-table trait preserves it as a trailing payload;
+  // it is not part of the numeric frame identity or the legacy fixed prefix.
+#else // ParmidaMacroDSO
   // The symbol name for the function. Only populated in the Frame by the reader
   // if requested during initialization. This field should not be serialized.
+#endif // ParmidaMacroDSO
   llvm::Optional<std::string> SymbolName;
   // The source line offset of the call from the beginning of parent function.
   uint32_t LineOffset;
@@ -182,7 +188,13 @@ struct Frame {
 
   bool operator!=(const Frame &Other) const { return !operator==(Other); }
 
+#if ParmidaMacroDSO
+  // Write the legacy fixed-size numeric prefix. FrameWriterTrait appends the
+  // optional display name for indexed profiles; keeping this prefix unchanged
+  // lets existing numeric-only readers continue to interpret frame identities.
+#else // ParmidaMacroDSO
   // Write the contents of the frame to the ostream \p OS.
+#endif // ParmidaMacroDSO
   void serialize(raw_ostream &OS) const {
     using namespace support;
 
@@ -211,7 +223,11 @@ struct Frame {
                  /*IsInlineFrame=*/I);
   }
 
+#if ParmidaMacroDSO
+  // Size of the legacy numeric prefix, excluding any optional indexed name.
+#else // ParmidaMacroDSO
   // Returns the size of the frame information.
+#endif // ParmidaMacroDSO
   static constexpr size_t serializedSize() {
     return sizeof(Frame::Function) + sizeof(Frame::LineOffset) +
            sizeof(Frame::Column) + sizeof(Frame::IsInlineFrame);
@@ -389,6 +405,15 @@ struct IndexedMemProfRecord {
   // memprof, we remove any .llvm suffix added by LTO. MemProfRecords are
   // mapped to functions using this GUID.
   static GlobalValue::GUID getGUID(const StringRef FunctionName);
+#if ParmidaMacroDSO
+  // This file defines the records shared by MemProf readers and writers.
+  // Qualify a function name with its library identity so equal external names
+  // in different DSOs do not collapse into one record. ModuleId is the stable
+  // linker note, not the code-dependent ELF build ID. The older overload stays
+  // name-only for single-binary compatibility; ordinary PGO IDs are unaffected.
+  static GlobalValue::GUID getGUID(StringRef FunctionName,
+                                   ArrayRef<uint8_t> ModuleId);
+#endif // ParmidaMacroDSO
 };
 
 // Holds the memprof profile information for a function. The internal
@@ -554,7 +579,14 @@ public:
     endian::Writer LE(Out, little);
     offset_type N = sizeof(K);
     LE.write<offset_type>(N);
+#if ParmidaMacroDSO
+    // The table already stores each payload's byte length. Use any bytes after
+    // the fixed prefix for the name, with no terminator or separate length.
+    offset_type M = V.serializedSize() +
+                    (V.SymbolName ? V.SymbolName->size() : 0);
+#else // ParmidaMacroDSO
     offset_type M = V.serializedSize();
+#endif // ParmidaMacroDSO
     LE.write<offset_type>(M);
     return std::make_pair(N, M);
   }
@@ -568,6 +600,10 @@ public:
   void EmitData(raw_ostream &Out, key_type_ref /*Unused*/, data_type_ref V,
                 offset_type /*Unused*/) {
     V.serialize(Out);
+#if ParmidaMacroDSO
+    if (V.SymbolName)
+      Out << *V.SymbolName;
+#endif // ParmidaMacroDSO
   }
 };
 
@@ -602,9 +638,23 @@ public:
     return endian::readNext<external_key_type, little, unaligned>(D);
   }
 
+#if ParmidaMacroDSO
+  data_type ReadData(uint64_t K, const unsigned char *D,
+                     offset_type DataLen) {
+    Frame Result = Frame::deserialize(D);
+    // Legacy payloads end at the numeric prefix. New payloads may append a
+    // name; the table's recorded length bounds it and keeps adjacent entries
+    // separate. Original LLVM 15 readers ignore this suffix and keep the GUID.
+    if (DataLen > Frame::serializedSize())
+      Result.SymbolName =
+          StringRef(reinterpret_cast<const char *>(D + Frame::serializedSize()),
+                    DataLen - Frame::serializedSize()).str();
+    return Result;
+#else // ParmidaMacroDSO
   data_type ReadData(uint64_t K, const unsigned char *D,
                      offset_type /*Unused*/) {
     return Frame::deserialize(D);
+#endif // ParmidaMacroDSO
   }
 };
 } // namespace memprof

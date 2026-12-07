@@ -22,8 +22,14 @@
 
 #include "lld/Common/LLVM.h"
 #include "llvm/ADT/DenseSet.h"
+#if ParmidaMacroDSO
+#include "llvm/ADT/Optional.h"
+#endif // ParmidaMacroDSO
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Support/raw_ostream.h"
+#if ParmidaMacroDSO
+#include <array>
+#endif // ParmidaMacroDSO
 #include <memory>
 #include <vector>
 
@@ -47,8 +53,20 @@ public:
 
   void add(BitcodeFile &f);
   std::vector<InputFile *> compile();
+#if ParmidaMacroDSO
+  // LTO can combine or split source modules. Expose the original input-set
+  // identity to the ELF writer so those optimization choices do not change it.
+  const llvm::Optional<std::array<uint8_t, 16>> &getMemProfModuleId() const {
+    return memProfModuleId;
+  }
+#endif // ParmidaMacroDSO
 
 private:
+#if ParmidaMacroDSO
+  // Capture once, before bitcode inputs are handed to LLVM and transformed.
+  // Optional keeps unprofiled links from acquiring a MemProf identity note.
+  llvm::Optional<std::array<uint8_t, 16>> memProfModuleId;
+#endif // ParmidaMacroDSO
   std::unique_ptr<llvm::lto::LTO> ltoObj;
   std::vector<SmallString<0>> buf;
   std::vector<std::unique_ptr<MemoryBuffer>> files;

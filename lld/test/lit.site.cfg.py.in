@@ -31,3 +31,7 @@ lit.llvm.initialize(lit_config, config)
 
 # Let the main config do the real work.
 lit_config.load_config(config, "@LLD_SOURCE_DIR@/test/lit.cfg.py")
+
+# New MemProf note/layout tests apply only to the guarded extension build.
+if "@ParmidaMacroDSO@".upper() in ("ON", "TRUE", "YES", "1"):
+  config.available_features.add("parmida-macro-dso")

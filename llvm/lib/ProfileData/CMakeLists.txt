@@ -26,4 +26,11 @@ add_llvm_component_library(LLVMProfileData
   DebugInfoDWARF
   )
 
+if(ParmidaMacroDSO) # ParmidaMacroDSO
+# Mock feature: the raw MemProf reader is compiled in LLVMProfileData.
+if(LLVM_ENABLE_CUSTOM_MEMPROF)
+  target_compile_definitions(LLVMProfileData PRIVATE LLVM_CUSTOM_MEMPROF)
+endif()
+
+endif() # ParmidaMacroDSO
 add_subdirectory(Coverage)

@@ -50,6 +50,14 @@ include_directories(../../include)
 
 set(MEMPROF_CFLAGS ${SANITIZER_COMMON_CFLAGS})
 set(MEMPROF_COMMON_DEFINITIONS "")
+if(ParmidaMacroDSO) # ParmidaMacroDSO
+
+# Set this before MEMPROF_DYNAMIC_DEFINITIONS copies the common definitions.
+# Both static and shared MemProf runtime variants receive the same macro.
+if(COMPILER_RT_ENABLE_CUSTOM_MEMPROF)
+  list(APPEND MEMPROF_COMMON_DEFINITIONS LLVM_CUSTOM_MEMPROF)
+endif()
+endif() # ParmidaMacroDSO
 
 # Too many existing bugs, needs cleanup.
 append_list_if(COMPILER_RT_HAS_WNO_FORMAT -Wno-format MEMPROF_CFLAGS)

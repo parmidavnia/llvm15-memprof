@@ -2,6 +2,10 @@
 
 import sys
 
+# Pass the CMake selection as a string; lit features are shared by .test,
+# .ll and other test suffixes, regardless of their auxiliary input formats.
+config.enable_parmida_macro = "@ParmidaMacroDSO@"
+
 config.host_triple = "@LLVM_HOST_TRIPLE@"
 config.target_triple = "@LLVM_TARGET_TRIPLE@"
 config.llvm_src_root = path(r"@LLVM_SOURCE_DIR@")

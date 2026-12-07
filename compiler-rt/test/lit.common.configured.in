@@ -78,3 +78,7 @@ if not os.path.exists(config.clang):
 
 # Setup attributes common for all compiler-rt projects.
 lit_config.load_config(config, "@COMPILER_RT_SOURCE_DIR@/test/lit.common.cfg.py")
+
+# New MemProf note/layout tests apply only to the guarded extension build.
+if "@ParmidaMacroDSO@".upper() in ("ON", "TRUE", "YES", "1"):
+  config.available_features.add("parmida-macro-dso")

@@ -14,6 +14,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "memprof_allocator.h"
+#if ParmidaMacroDSO
+#include "memprof_interface_internal.h"
+#endif // ParmidaMacroDSO
 #include "memprof_mapping.h"
 #include "memprof_mibmap.h"
 #include "memprof_rawprofile.h"
@@ -23,12 +26,18 @@
 #include "sanitizer_common/sanitizer_allocator_checks.h"
 #include "sanitizer_common/sanitizer_allocator_interface.h"
 #include "sanitizer_common/sanitizer_allocator_report.h"
+#if ParmidaMacroDSO
+#include "sanitizer_common/sanitizer_common.h"
+#endif // ParmidaMacroDSO
 #include "sanitizer_common/sanitizer_errno.h"
 #include "sanitizer_common/sanitizer_file.h"
 #include "sanitizer_common/sanitizer_flags.h"
 #include "sanitizer_common/sanitizer_internal_defs.h"
 #include "sanitizer_common/sanitizer_list.h"
+#if ParmidaMacroDSO
+#else // ParmidaMacroDSO
 #include "sanitizer_common/sanitizer_procmaps.h"
+#endif // ParmidaMacroDSO
 #include "sanitizer_common/sanitizer_stackdepot.h"
 #include "sanitizer_common/sanitizer_vector.h"
 
@@ -38,6 +47,38 @@
 namespace __memprof {
 namespace {
 using ::llvm::memprof::MemInfoBlock;
+#if ParmidaMacroDSO
+
+const char *GetRawProfilePath() {
+  if (flags()->profile_path && flags()->profile_path[0])
+    return flags()->profile_path;
+  if (__memprof_profile_filename[0] != 0)
+    return __memprof_profile_filename;
+  if (common_flags()->log_path)
+    return common_flags()->log_path;
+  return "memprof.profraw";
+}
+
+void WriteRawProfile(const char *Buffer, uptr Size) {
+  char Path[kMaxPathLength];
+  internal_snprintf(Path, sizeof(Path), "%s.%zu", GetRawProfilePath(),
+                    internal_getpid());
+
+  error_t Err;
+  fd_t Fd = OpenFile(Path, WrOnly, &Err);
+  if (Fd == kInvalidFd) {
+    Report("ERROR: MemProfiler failed to open raw profile: %s (reason: %d)\n",
+           Path, Err);
+    return;
+  }
+
+  uptr BytesWritten = 0;
+  const bool Ok = WriteToFile(Fd, Buffer, Size, &BytesWritten);
+  CloseFile(Fd);
+  if (!Ok || BytesWritten != Size)
+    Report("ERROR: MemProfiler failed to write raw profile: %s\n", Path);
+}
+#endif // ParmidaMacroDSO
 
 void Print(const MemInfoBlock &M, const u64 id, bool print_terse) {
   u64 p;
@@ -297,10 +338,22 @@ struct Allocator {
       // memprof_rawprofile.h.
       char *Buffer = nullptr;
 
+#if ParmidaMacroDSO
+      __sanitizer::ListOfModules List;
+      List.init();
+      __sanitizer::ArrayRef<__sanitizer::LoadedModule> Modules(List.begin(),
+                                                               List.end());
+      u64 BytesSerialized = SerializeToRawProfile(MIBMap, Modules, Buffer);
+#else // ParmidaMacroDSO
       MemoryMappingLayout Layout(/*cache_enabled=*/true);
       u64 BytesSerialized = SerializeToRawProfile(MIBMap, Layout, Buffer);
+#endif // ParmidaMacroDSO
       CHECK(Buffer && BytesSerialized && "could not serialize to buffer");
+#if ParmidaMacroDSO
+      WriteRawProfile(Buffer, BytesSerialized);
+#else // ParmidaMacroDSO
       report_file.Write(Buffer, BytesSerialized);
+#endif // ParmidaMacroDSO
     }
 
     allocator.ForceUnlock();

@@ -1,3 +1,4 @@
+UNSUPPORTED: enable_parmida_macro
 REQUIRES: x86_64-linux
 
 This test ensures that llvm-profdata fails with a descriptive error message

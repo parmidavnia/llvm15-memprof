@@ -50,6 +50,10 @@
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/ADT/Triple.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
+#if ParmidaMacroDSO
+// Shared note tags connect Clang's per-source identity to LLD and the reader.
+#include "llvm/BinaryFormat/ELF.h"
+#endif // ParmidaMacroDSO
 #include "llvm/Frontend/OpenMP/OMPIRBuilder.h"
 #include "llvm/IR/CallingConv.h"
 #include "llvm/IR/DataLayout.h"
@@ -66,6 +70,11 @@
 #include "llvm/Support/MD5.h"
 #include "llvm/Support/TimeProfiler.h"
 #include "llvm/Support/X86TargetParser.h"
+#if ParmidaMacroDSO
+// Keep identity metadata alive even though generated program code never reads it.
+#include "llvm/Transforms/Utils/ModuleUtils.h"
+#include <array>
+#endif // ParmidaMacroDSO
 
 using namespace clang;
 using namespace CodeGen;
@@ -75,6 +84,58 @@ static llvm::cl::opt<bool> LimitedCoverage(
     llvm::cl::desc("Emit limited coverage mapping information (experimental)"));
 
 static const char AnnotationSection[] = "llvm.metadata";
+#if ParmidaMacroDSO
+
+// This file turns a source translation unit into an LLVM module. Give profiled
+// ELF objects an identity here, while the main source filename is available.
+// LLD later combines these TU (translation-unit) identities into one DSO
+// (shared-library) identity; the profile reader uses that to distinguish equal
+// function names belonging to different libraries.
+//
+// Hash source identity rather than generated instructions: changing optimization
+// or code layout should not by itself rename the module in a profile. Filenames
+// and the set of participating translation units must still remain consistent.
+static void emitMemProfTUIDNote(CodeGenModule &CGM) {
+  if (!CGM.getTriple().isOSBinFormatELF())
+    return;
+
+  const SourceManager &SM = CGM.getContext().getSourceManager();
+  Optional<FileEntryRef> MainFile = SM.getFileEntryRefForID(SM.getMainFileID());
+  if (!MainFile)
+    return;
+
+  StringRef FileName = MainFile->getName();
+  llvm::MD5::MD5Result TUID =
+      llvm::MD5::hash(llvm::arrayRefFromStringRef(FileName));
+
+  // Package the digest as an LLVM-owned ELF note, not an application symbol.
+  // The name and descriptor padding follow the four-byte ELF note convention
+  // understood by both LLD's input parser and the profile reader.
+  llvm::LLVMContext &Ctx = CGM.getLLVMContext();
+  constexpr std::array<uint8_t, 8> NoteNameBytes = {'L', 'L', 'V', 'M',
+                                                    0,   0,   0,   0};
+  llvm::Constant *NoteName =
+      llvm::ConstantDataArray::get(Ctx, ArrayRef<uint8_t>(NoteNameBytes));
+  llvm::Constant *NoteDesc =
+      llvm::ConstantDataArray::get(Ctx, ArrayRef<uint8_t>(TUID));
+  llvm::Type *Int32Ty = llvm::Type::getInt32Ty(Ctx);
+  llvm::Constant *Note = llvm::ConstantStruct::getAnon(
+      Ctx, {llvm::ConstantInt::get(Int32Ty, 5),
+            llvm::ConstantInt::get(Int32Ty, TUID.size()),
+            llvm::ConstantInt::get(Int32Ty, llvm::ELF::NT_LLVM_MEMPROF_TU_ID),
+            NoteName, NoteDesc});
+
+  // Emitting a private constant in this section carries the identity through
+  // object generation. compiler.used prevents optimizers from discarding it as
+  // unused data before the linker has a chance to collect it.
+  auto *GV = new llvm::GlobalVariable(
+      CGM.getModule(), Note->getType(), /*isConstant=*/true,
+      llvm::GlobalValue::PrivateLinkage, Note, "__llvm_memprof_tu_id");
+  GV->setSection(".note.llvm.memprof.tu-id");
+  GV->setAlignment(llvm::Align(4));
+  llvm::appendToCompilerUsed(CGM.getModule(), {GV});
+}
+#endif // ParmidaMacroDSO
 
 static CGCXXABI *createCXXABI(CodeGenModule &CGM) {
   switch (CGM.getContext().getCXXABIKind()) {
@@ -815,6 +876,11 @@ void CodeGenModule::Release() {
     getModule().addModuleFlag(
         llvm::Module::Error, "MemProfProfileFilename",
         llvm::MDString::get(Ctx, CodeGenOpts.MemoryProfileOutput));
+#if ParmidaMacroDSO
+    // Attach identity alongside the existing request for memory profiling.
+    // Ordinary compilation and ordinary PGO do not take this path.
+    emitMemProfTUIDNote(*this);
+#endif // ParmidaMacroDSO
   }
 
   if (LangOpts.CUDAIsDevice && getTriple().isNVPTX()) {

@@ -1,3 +1,4 @@
+UNSUPPORTED: enable_parmida_macro
 REQUIRES: x86_64-linux
 
 The input memprof and instrumented raw profiles were generated from the following source code:

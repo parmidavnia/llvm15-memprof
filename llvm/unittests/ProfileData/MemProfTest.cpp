@@ -350,3 +350,49 @@ TEST(MemProf, SymbolizationFilter) {
               FrameContains("foo", 5U, 30U, false));
 }
 } // namespace
+#if ParmidaMacroDSO
+
+// Test the shared identity helper without requiring ELF files or a runtime.
+// Equal names in different libraries need different keys, while LTO promotion
+// suffixes must not rename a function. The legacy single-binary key stays distinct.
+TEST(MemProfTest, ModuleQualifiedGUID) {
+  const uint8_t Module1[] = {1, 2, 3, 4};
+  const uint8_t Module2[] = {4, 3, 2, 1};
+  auto First = IndexedMemProfRecord::getGUID("shared_allocate", Module1);
+  EXPECT_NE(First, IndexedMemProfRecord::getGUID("shared_allocate", Module2));
+  EXPECT_NE(First, IndexedMemProfRecord::getGUID("shared_allocate"));
+  EXPECT_EQ(First,
+            IndexedMemProfRecord::getGUID("shared_allocate.llvm.123", Module1));
+}
+
+// Fixed-prefix frames from old profiles remain readable without a name. The
+// bounded suffix is optional and must not change frame equality or hashing.
+TEST(MemProfTest, IndexedFrameOptionalName) {
+  Frame Original(123, 4, 5, false);
+  std::string Bytes;
+  llvm::raw_string_ostream OS(Bytes);
+  Original.serialize(OS);
+  OS.flush();
+  ASSERT_EQ(Bytes.size(), Frame::serializedSize());
+  llvm::memprof::FrameLookupTrait Reader;
+  auto Legacy = Reader.ReadData(Original.hash(),
+      reinterpret_cast<const unsigned char *>(Bytes.data()), Bytes.size());
+  EXPECT_EQ(Legacy, Original);
+  EXPECT_FALSE(Legacy.SymbolName.has_value());
+
+  Bytes += "shared_allocate";
+  // Extra bytes from a neighboring entry must not be included in the name.
+  const size_t PayloadSize = Bytes.size();
+  Bytes += "not_part_of_name";
+  auto Named = Reader.ReadData(Original.hash(),
+      reinterpret_cast<const unsigned char *>(Bytes.data()), PayloadSize);
+  ASSERT_TRUE(Named.SymbolName.has_value());
+  EXPECT_EQ(*Named.SymbolName, "shared_allocate");
+  EXPECT_EQ(Named, Original);
+  EXPECT_EQ(Named.hash(), Original.hash());
+  // The old numeric deserializer can still read the unchanged prefix.
+  auto Numeric = Frame::deserialize(
+      reinterpret_cast<const unsigned char *>(Bytes.data()));
+  EXPECT_EQ(Numeric, Original);
+}
+#endif // ParmidaMacroDSO

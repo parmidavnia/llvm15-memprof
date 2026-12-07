@@ -11,6 +11,10 @@
 #include "InputFiles.h"
 #include "SymbolTable.h"
 #include "Symbols.h"
+#if ParmidaMacroDSO
+// Reuse the identity policy used by native ELF links before starting LTO.
+#include "SyntheticSections.h"
+#endif // ParmidaMacroDSO
 #include "lld/Common/Args.h"
 #include "lld/Common/ErrorHandler.h"
 #include "lld/Common/Strings.h"
@@ -185,7 +189,14 @@ static lto::Config createConfig() {
   return c;
 }
 
+#if ParmidaMacroDSO
+// This file manages LLVM's conversion of bitcode into linker input objects.
+// Save the MemProf identity at construction time: later stages see optimized
+// output objects rather than the complete original set of source modules.
+BitcodeCompiler::BitcodeCompiler() : memProfModuleId(computeMemProfModuleId()) {
+#else // ParmidaMacroDSO
 BitcodeCompiler::BitcodeCompiler() {
+#endif // ParmidaMacroDSO
   // Initialize indexFile.
   if (!config->thinLTOIndexOnlyArg.empty())
     indexFile = openFile(config->thinLTOIndexOnlyArg);

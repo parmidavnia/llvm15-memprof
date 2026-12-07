@@ -7,13 +7,20 @@
 #include "sanitizer_common/sanitizer_allocator_internal.h"
 #include "sanitizer_common/sanitizer_common.h"
 #include "sanitizer_common/sanitizer_linux.h"
+#if ParmidaMacroDSO
+#else // ParmidaMacroDSO
 #include "sanitizer_common/sanitizer_procmaps.h"
+#endif // ParmidaMacroDSO
 #include "sanitizer_common/sanitizer_stackdepot.h"
 #include "sanitizer_common/sanitizer_stackdepotbase.h"
 #include "sanitizer_common/sanitizer_stacktrace.h"
 #include "sanitizer_common/sanitizer_vector.h"
 
 namespace __memprof {
+#if ParmidaMacroDSO
+using ::__sanitizer::ArrayRef;
+using ::__sanitizer::LoadedModule;
+#endif // ParmidaMacroDSO
 using ::__sanitizer::Vector;
 using ::llvm::memprof::MemInfoBlock;
 using SegmentEntry = ::llvm::memprof::SegmentEntry;
@@ -33,12 +40,25 @@ void RecordStackId(const uptr Key, UNUSED LockedMemInfoBlock *const &MIB,
 }
 } // namespace
 
+#if ParmidaMacroDSO
+u64 SegmentSizeBytes(ArrayRef<LoadedModule> Modules) {
+#else // ParmidaMacroDSO
 u64 SegmentSizeBytes(MemoryMappingLayoutBase &Layout) {
+#endif // ParmidaMacroDSO
   u64 NumSegmentsToRecord = 0;
+#if ParmidaMacroDSO
+  for (const auto &Module : Modules) {
+    for (const auto &Segment : Module.ranges()) {
+      if (Segment.executable)
+        NumSegmentsToRecord++;
+    }
+  }
+#else // ParmidaMacroDSO
   MemoryMappedSegment segment;
   for (Layout.Reset(); Layout.Next(&segment);)
     if (segment.IsReadable() && segment.IsExecutable())
       NumSegmentsToRecord++;
+#endif // ParmidaMacroDSO
 
   return sizeof(u64) // A header which stores the number of records.
          + sizeof(SegmentEntry) * NumSegmentsToRecord;
@@ -51,18 +71,44 @@ u64 SegmentSizeBytes(MemoryMappingLayoutBase &Layout) {
 // Start
 // End
 // Offset
+#if ParmidaMacroDSO
+// BuildID Size
+// BuildID 32B max
+#else // ParmidaMacroDSO
 // BuildID 32B
+#endif // ParmidaMacroDSO
 // ----------
 // ...
+#if ParmidaMacroDSO
+void SerializeSegmentsToBuffer(ArrayRef<LoadedModule> Modules,
+                               const u64 ExpectedNumBytes, char *&Buffer) {
+#else // ParmidaMacroDSO
 void SerializeSegmentsToBuffer(MemoryMappingLayoutBase &Layout,
                                const u64 ExpectedNumBytes, char *&Buffer) {
+#endif // ParmidaMacroDSO
   char *Ptr = Buffer;
   // Reserve space for the final count.
   Ptr += sizeof(u64);
 
   u64 NumSegmentsRecorded = 0;
+#if ParmidaMacroDSO
+#else // ParmidaMacroDSO
   MemoryMappedSegment segment;
+#endif // ParmidaMacroDSO
 
+#if ParmidaMacroDSO
+  for (const auto &Module : Modules) {
+    for (const auto &Segment : Module.ranges()) {
+      if (Segment.executable) {
+        SegmentEntry Entry(Segment.beg, Segment.end, Module.base_address());
+        CHECK(Module.uuid_size() <= MEMPROF_BUILDID_MAX_SIZE);
+        Entry.BuildIdSize = Module.uuid_size();
+        memcpy(Entry.BuildId, Module.uuid(), Module.uuid_size());
+        memcpy(Ptr, &Entry, sizeof(SegmentEntry));
+        Ptr += sizeof(SegmentEntry);
+        NumSegmentsRecorded++;
+      }
+#else // ParmidaMacroDSO
   for (Layout.Reset(); Layout.Next(&segment);) {
     if (segment.IsReadable() && segment.IsExecutable()) {
       // TODO: Record segment.uuid when it is implemented for Linux-Elf.
@@ -70,6 +116,7 @@ void SerializeSegmentsToBuffer(MemoryMappingLayoutBase &Layout,
       memcpy(Ptr, &Entry, sizeof(SegmentEntry));
       Ptr += sizeof(SegmentEntry);
       NumSegmentsRecorded++;
+#endif // ParmidaMacroDSO
     }
   }
 
@@ -176,7 +223,12 @@ void SerializeMIBInfoToBuffer(MIBMapTy &MIBMap, const Vector<u64> &StackIds,
 // Start
 // End
 // Offset
+#if ParmidaMacroDSO
+// BuildID Size
+// BuildID 32B max
+#else // ParmidaMacroDSO
 // BuildID 32B
+#endif // ParmidaMacroDSO
 // ----------
 // ...
 // ----------
@@ -198,11 +250,20 @@ void SerializeMIBInfoToBuffer(MIBMapTy &MIBMap, const Vector<u64> &StackIds,
 // ----------
 // Optional Padding Bytes
 // ...
+#if ParmidaMacroDSO
+u64 SerializeToRawProfile(MIBMapTy &MIBMap, ArrayRef<LoadedModule> Modules,
+                          char *&Buffer) {
+#else // ParmidaMacroDSO
 u64 SerializeToRawProfile(MIBMapTy &MIBMap, MemoryMappingLayoutBase &Layout,
                           char *&Buffer) {
+#endif // ParmidaMacroDSO
   // Each section size is rounded up to 8b since the first entry in each section
   // is a u64 which holds the number of entries in the section by convention.
+#if ParmidaMacroDSO
+  const u64 NumSegmentBytes = RoundUpTo(SegmentSizeBytes(Modules), 8);
+#else // ParmidaMacroDSO
   const u64 NumSegmentBytes = RoundUpTo(SegmentSizeBytes(Layout), 8);
+#endif // ParmidaMacroDSO
 
   Vector<u64> StackIds;
   MIBMap.ForEach(RecordStackId, reinterpret_cast<void *>(&StackIds));
@@ -232,7 +293,11 @@ u64 SerializeToRawProfile(MIBMapTy &MIBMap, MemoryMappingLayoutBase &Layout,
                 sizeof(Header) + NumSegmentBytes + NumMIBInfoBytes};
   Ptr = WriteBytes(header, Ptr);
 
+#if ParmidaMacroDSO
+  SerializeSegmentsToBuffer(Modules, NumSegmentBytes, Ptr);
+#else // ParmidaMacroDSO
   SerializeSegmentsToBuffer(Layout, NumSegmentBytes, Ptr);
+#endif // ParmidaMacroDSO
   Ptr += NumSegmentBytes;
 
   SerializeMIBInfoToBuffer(MIBMap, StackIds, NumMIBInfoBytes, Ptr);

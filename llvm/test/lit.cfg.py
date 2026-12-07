@@ -17,6 +17,12 @@ from lit.llvm.subst import ToolSubst
 # name: The name of this test suite.
 config.name = 'LLVM'
 
+# Version-1 upstream MemProf fixtures and the extended version-3 fixtures must
+# be selected with the same option used to build the profile reader/runtime.
+if str(getattr(config, 'enable_parmida_macro', '')).upper() in (
+        'ON', 'TRUE', 'YES', '1'):
+    config.available_features.add('enable_parmida_macro')
+
 # testFormat: The test format to use to interpret tests.
 config.test_format = lit.formats.ShTest(not llvm_config.use_lit_shell)
 

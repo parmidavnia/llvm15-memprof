@@ -14,6 +14,10 @@
 #include "llvm/ProfileData/InstrProfReader.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#if ParmidaMacroDSO
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
+#endif // ParmidaMacroDSO
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/IR/ProfileSummary.h"
@@ -1109,6 +1113,48 @@ IndexedInstrProfReader::getMemProfRecord(const uint64_t FuncNameHash) {
   return Record;
 }
 
+#if ParmidaMacroDSO
+// This file reads indexed profile records. Reuse that decoding to make merged
+// MemProf stacks inspectable without loading the original DSOs again: function
+// IDs and source locations have already been resolved and stored in the index.
+Error IndexedInstrProfReader::printMemProfYAML(raw_ostream &OS) {
+  if (!MemProfRecordTable)
+    return make_error<InstrProfError>(instrprof_error::invalid_prof,
+                                      "no memprof data available in profile");
+  // Hash-table iteration order is not a useful display order. Sorting produces
+  // stable output, and the first pass gathers a summary without retaining every
+  // expanded record in memory at once.
+  SmallVector<uint64_t, 0> Keys;
+  for (uint64_t Key : MemProfRecordTable->keys())
+    Keys.push_back(Key);
+  llvm::sort(Keys);
+  uint64_t NumAllocFunctions = 0, NumMibInfo = 0;
+  for (uint64_t Key : Keys) {
+    auto Record = getMemProfRecord(Key);
+    if (!Record)
+      return Record.takeError();
+    if (!Record->AllocSites.empty())
+      ++NumAllocFunctions;
+    NumMibInfo += Record->AllocSites.size();
+  }
+  // Match the raw reader's record presentation for comparisons. New indexed
+  // frame payloads retain optional display names; legacy numeric-only frames
+  // still print <None> because those names cannot be recovered from their GUIDs.
+  OS << "---\nMemprofProfile:\n  Summary:\n"
+     << "    NumMibInfo: " << NumMibInfo << "\n"
+     << "    NumAllocFunctions: " << NumAllocFunctions << "\n"
+     << "  Records:\n";
+  for (uint64_t Key : Keys) {
+    auto Record = getMemProfRecord(Key);
+    if (!Record)
+      return Record.takeError();
+    OS << "  -\n    FunctionGUID: " << Key << "\n";
+    Record->print(OS);
+  }
+  return Error::success();
+}
+
+#endif // ParmidaMacroDSO
 Error IndexedInstrProfReader::getFunctionCounts(StringRef FuncName,
                                                 uint64_t FuncHash,
                                                 std::vector<uint64_t> &Counts) {

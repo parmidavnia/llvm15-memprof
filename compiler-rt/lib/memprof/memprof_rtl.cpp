@@ -31,6 +31,13 @@ uptr __memprof_shadow_memory_dynamic_address; // Global interface symbol.
 
 // Allow the user to specify a profile output file via the binary.
 SANITIZER_WEAK_ATTRIBUTE char __memprof_profile_filename[1];
+#if ParmidaMacroDSO
+
+// Mock only: replace this message with the custom implementation to guard.
+#ifdef LLVM_CUSTOM_MEMPROF
+#pragma message("LLVM_CUSTOM_MEMPROF enabled: compiler-rt MemProf runtime")
+#endif
+#endif // ParmidaMacroDSO
 
 namespace __memprof {
 
@@ -161,12 +168,23 @@ static void MemprofInitInternal() {
   AddDieCallback(MemprofDie);
   SetCheckUnwindCallback(CheckUnwind);
 
+#if ParmidaMacroDSO
+  // Keep sanitizer diagnostics separate from raw memprof profiles. The raw
+  // profile writer chooses its own path when dumping the profile.
+  if (common_flags()->log_path)
+    __sanitizer_set_report_path(common_flags()->log_path);
+#else // ParmidaMacroDSO
   // Use profile name specified via the binary itself if it exists, and hasn't
   // been overrriden by a flag at runtime.
   if (__memprof_profile_filename[0] != 0 && !common_flags()->log_path)
     __sanitizer_set_report_path(__memprof_profile_filename);
+#endif // ParmidaMacroDSO
   else
+#if ParmidaMacroDSO
+    __sanitizer_set_report_path("stderr");
+#else // ParmidaMacroDSO
     __sanitizer_set_report_path(common_flags()->log_path);
+#endif // ParmidaMacroDSO
 
   __sanitizer::InitializePlatformEarly();
 

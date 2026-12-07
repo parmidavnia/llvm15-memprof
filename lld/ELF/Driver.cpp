@@ -285,6 +285,15 @@ void LinkerDriver::addFile(StringRef path, bool withLOption) {
   default:
     error(path + ": unknown file type");
   }
+#if ParmidaMacroDSO
+}
+
+// Bridge the driver-owned LTO state to Writer's final note emission. Return a
+// borrowed value: the BitcodeCompiler owns it throughout this link operation.
+const Optional<std::array<uint8_t, 16>> *
+LinkerDriver::getMemProfModuleId() const {
+  return lto ? &lto->getMemProfModuleId() : nullptr;
+#endif // ParmidaMacroDSO
 }
 
 // Add a given library by searching it from input search paths.

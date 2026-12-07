@@ -632,6 +632,14 @@ public:
   /// llvm::md5(Name).
   Expected<memprof::MemProfRecord> getMemProfRecord(uint64_t FuncNameHash);
 
+#if ParmidaMacroDSO
+  /// This reader already reconstructs indexed records and their frame tables.
+  /// Expose a MemProf-only inspection view here so llvm-profdata can compare
+  /// merged stacks with raw input. This reads existing data; it does not change
+  /// the indexed format or the ordinary instrumentation-PGO merge path.
+  Error printMemProfYAML(raw_ostream &OS);
+
+#endif // ParmidaMacroDSO
   /// Fill Counts with the profile data for the given function name.
   Error getFunctionCounts(StringRef FuncName, uint64_t FuncHash,
                           std::vector<uint64_t> &Counts);

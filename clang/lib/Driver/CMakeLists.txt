@@ -94,3 +94,10 @@ add_clang_library(clangDriver
   clangBasic
   ${system_libs}
   )
+if(ParmidaMacroDSO) # ParmidaMacroDSO
+
+# Mock feature: only sources in clangDriver receive this definition.
+if(LLVM_ENABLE_CUSTOM_MEMPROF)
+  target_compile_definitions(clangDriver PRIVATE LLVM_CUSTOM_MEMPROF)
+endif()
+endif() # ParmidaMacroDSO

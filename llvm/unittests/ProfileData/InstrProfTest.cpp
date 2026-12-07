@@ -330,6 +330,93 @@ TEST_F(InstrProfTest, test_memprof) {
   ASSERT_FALSE(HasFrameMappingError)
       << "could not map frame id: " << LastUnmappedFrameId;
   EXPECT_THAT(WantRecord, EqualsRecord(Record));
+#if ParmidaMacroDSO
+}
+
+// This file tests the indexed reader/writer contract. Feed two module-qualified
+// same-name functions through serialization so namespace separation is checked
+// beyond the hashing helper, including frame IDs and the new inspection output.
+TEST_F(InstrProfTest, test_memprof_multi_module_roundtrip) {
+  ASSERT_THAT_ERROR(Writer.mergeProfileKind(InstrProfKind::MemProf),
+                    Succeeded());
+  const uint8_t Module1[] = {1, 2, 3, 4};
+  const uint8_t Module2[] = {4, 3, 2, 1};
+  const uint64_t Guid1 =
+      IndexedMemProfRecord::getGUID("shared_allocate", Module1);
+  const uint64_t Guid2 =
+      IndexedMemProfRecord::getGUID("shared_allocate", Module2);
+  ASSERT_NE(Guid1, Guid2);
+  memprof::Frame Frame1(Guid1, 2, 3, false);
+  memprof::Frame Frame2(Guid2, 2, 3, false);
+  // Identical display names must survive independently under distinct GUIDs.
+  Frame1.SymbolName = "shared_allocate";
+  Frame2.SymbolName = "shared_allocate";
+  auto Id1 = Frame1.hash();
+  auto Id2 = Frame2.hash();
+  Writer.addMemProfFrame(Id1, Frame1, Err);
+  Writer.addMemProfFrame(Id2, Frame2, Err);
+  MemInfoBlock Block1, Block2;
+  Block1.AllocCount = 1;
+  Block1.TotalSize = 111;
+  Block2.AllocCount = 2;
+  Block2.TotalSize = 444;
+  // Give the records distinguishable payloads so a key collision or an
+  // incorrectly reconstructed frame table cannot pass by comparing only names.
+  Writer.addMemProfRecord(Guid1, makeRecord({{Id1}}, {}, Block1));
+  Writer.addMemProfRecord(Guid2, makeRecord({{Id2}}, {}, Block2));
+  readProfile(Writer.writeBuffer());
+  auto Record1 = Reader->getMemProfRecord(Guid1);
+  auto Record2 = Reader->getMemProfRecord(Guid2);
+  ASSERT_THAT_ERROR(Record1.takeError(), Succeeded());
+  ASSERT_THAT_ERROR(Record2.takeError(), Succeeded());
+  ASSERT_EQ(Record1->AllocSites.size(), 1U);
+  ASSERT_EQ(Record2->AllocSites.size(), 1U);
+  EXPECT_EQ(Record1->AllocSites[0].CallStack[0].Function, Guid1);
+  EXPECT_EQ(Record2->AllocSites[0].CallStack[0].Function, Guid2);
+  EXPECT_EQ(Record1->AllocSites[0].CallStack[0].SymbolName,
+            Frame1.SymbolName);
+  EXPECT_EQ(Record2->AllocSites[0].CallStack[0].SymbolName,
+            Frame2.SymbolName);
+  EXPECT_EQ(Record1->AllocSites[0].Info.getTotalSize(), 111U);
+  EXPECT_EQ(Record2->AllocSites[0].Info.getTotalSize(), 444U);
+  // The user-facing indexed display must expose both records as well as the
+  // reader API, allowing llvm-profdata users to diagnose merge results.
+  std::string Output;
+  raw_string_ostream OS(Output);
+  ASSERT_THAT_ERROR(Reader->printMemProfYAML(OS), Succeeded());
+  OS.flush();
+  EXPECT_EQ(Output.find("SymbolName: <None>"), std::string::npos);
+  EXPECT_NE(Output.find("SymbolName: shared_allocate"), std::string::npos);
+  EXPECT_NE(Output.find("NumMibInfo: 2"), std::string::npos);
+  EXPECT_NE(Output.find("NumAllocFunctions: 2"), std::string::npos);
+  EXPECT_NE(Output.find("FunctionGUID: " + std::to_string(Guid1)),
+            std::string::npos);
+  EXPECT_NE(Output.find("FunctionGUID: " + std::to_string(Guid2)),
+            std::string::npos);
+}
+
+// A missing name from one input must not erase metadata from another input,
+// including when parallel merge reduces independent writer contexts.
+TEST_F(InstrProfTest, test_memprof_merge_frame_name) {
+  ASSERT_THAT_ERROR(Writer.mergeProfileKind(InstrProfKind::MemProf), Succeeded());
+  InstrProfWriter Other;
+  ASSERT_THAT_ERROR(Other.mergeProfileKind(InstrProfKind::MemProf), Succeeded());
+  memprof::Frame Unnamed(0x123, 2, 3, false);
+  memprof::Frame Named(Unnamed);
+  Named.SymbolName = "allocation";
+  auto Id = Named.hash();
+  Writer.addMemProfFrame(Id, Unnamed, Err);
+  Other.addMemProfFrame(Id, Named, Err);
+  Writer.mergeRecordsFromWriter(std::move(Other), Err);
+  // A later unnamed copy must not replace the retained name either.
+  Writer.addMemProfFrame(Id, Unnamed, Err);
+  Writer.addMemProfRecord(0x123, makeRecord({{Id}}, {}));
+  readProfile(Writer.writeBuffer());
+  auto Record = Reader->getMemProfRecord(0x123);
+  ASSERT_THAT_ERROR(Record.takeError(), Succeeded());
+  ASSERT_EQ(Record->AllocSites.size(), 1U);
+  EXPECT_EQ(Record->AllocSites[0].CallStack[0].SymbolName, Named.SymbolName);
+#endif // ParmidaMacroDSO
 }
 
 TEST_F(InstrProfTest, test_memprof_getrecord_error) {

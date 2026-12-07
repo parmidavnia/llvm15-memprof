@@ -39,3 +39,9 @@ MEMPROF_FLAG(bool, print_text, false,
   "If set, prints the heap profile in text format. Else use the raw binary serialization format.")
 MEMPROF_FLAG(bool, print_terse, false,
              "If set, prints memory profile in a terse format. Only applicable if print_text = true.")
+#if ParmidaMacroDSO
+MEMPROF_FLAG(const char *, profile_path, "",
+             "Path prefix for raw memprof profile output. The runtime appends "
+             "the pid. If empty, use the path from -fmemory-profile if present, "
+             "otherwise fall back to log_path for compatibility.")
+#endif // ParmidaMacroDSO

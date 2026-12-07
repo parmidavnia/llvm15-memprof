@@ -5,6 +5,17 @@
 
 cmake_minimum_required(VERSION 3.13.4)
 
+# One switch selects matching compiler, linker, reader and runtime definitions.
+# Define it directory-wide so shared profile headers have the same layout in
+# libraries, command-line tools and unit tests. Standalone compiler-rt uses the
+# same option; separately configured builds must select the same value.
+option(ParmidaMacroDSO "Enable Parmida's PIE/build-ID and multi-DSO MemProf extensions" ON)
+if(ParmidaMacroDSO)
+  add_compile_definitions(ParmidaMacroDSO=1)
+else()
+  add_compile_definitions(ParmidaMacroDSO=0)
+endif()
+
 # Check if compiler-rt is built as a standalone project.
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR COMPILER_RT_STANDALONE_BUILD)
   project(CompilerRT C CXX ASM)
@@ -47,6 +58,11 @@ option(COMPILER_RT_BUILD_LIBFUZZER "Build libFuzzer" ON)
 mark_as_advanced(COMPILER_RT_BUILD_LIBFUZZER)
 option(COMPILER_RT_BUILD_PROFILE "Build profile runtime" ON)
 mark_as_advanced(COMPILER_RT_BUILD_PROFILE)
+if(ParmidaMacroDSO) # ParmidaMacroDSO
+option(COMPILER_RT_ENABLE_CUSTOM_MEMPROF
+  "Enable the custom MemProf runtime mock" OFF)
+
+endif() # ParmidaMacroDSO
 option(COMPILER_RT_BUILD_MEMPROF "Build memory profiling runtime" ON)
 mark_as_advanced(COMPILER_RT_BUILD_MEMPROF)
 option(COMPILER_RT_BUILD_XRAY_NO_PREINIT "Build xray with no preinit patching" OFF)

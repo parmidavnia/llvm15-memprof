@@ -5,21 +5,32 @@
 
 #include "profile/MemProfData.inc"
 #include "sanitizer_common/sanitizer_common.h"
+#if ParmidaMacroDSO
+#else // ParmidaMacroDSO
 #include "sanitizer_common/sanitizer_procmaps.h"
+#endif // ParmidaMacroDSO
 #include "sanitizer_common/sanitizer_stackdepot.h"
 #include "sanitizer_common/sanitizer_stacktrace.h"
+#if ParmidaMacroDSO
+#else // ParmidaMacroDSO
 #include "gmock/gmock.h"
+#endif // ParmidaMacroDSO
 #include "gtest/gtest.h"
 
 namespace {
 
 using ::__memprof::MIBMapTy;
 using ::__memprof::SerializeToRawProfile;
+#if ParmidaMacroDSO
+#else // ParmidaMacroDSO
 using ::__sanitizer::MemoryMappedSegment;
 using ::__sanitizer::MemoryMappingLayoutBase;
+#endif // ParmidaMacroDSO
 using ::__sanitizer::StackDepotPut;
 using ::__sanitizer::StackTrace;
 using ::llvm::memprof::MemInfoBlock;
+#if ParmidaMacroDSO
+#else // ParmidaMacroDSO
 using ::testing::_;
 using ::testing::Action;
 using ::testing::DoAll;
@@ -31,6 +42,7 @@ public:
   MOCK_METHOD(bool, Next, (MemoryMappedSegment *), (override));
   MOCK_METHOD(void, Reset, (), (override));
 };
+#endif // ParmidaMacroDSO
 
 uint64_t PopulateFakeMap(const MemInfoBlock &FakeMIB, uint64_t StackPCBegin,
                          MIBMapTy &FakeMap) {
@@ -56,6 +68,15 @@ template <class T = uint64_t> T Read(char *&Buffer) {
 }
 
 TEST(MemProf, Basic) {
+#if ParmidaMacroDSO
+  __sanitizer::LoadedModule FakeModule;
+  FakeModule.addAddressRange(/*beg=*/0x10, /*end=*/0x20,
+                             /*executable=*/true, /*writable=*/false);
+  const char uuid[MEMPROF_BUILDID_MAX_SIZE] = {0xC, 0x0, 0xF, 0xF, 0xE, 0xE};
+  FakeModule.setUuid(uuid, MEMPROF_BUILDID_MAX_SIZE);
+  __sanitizer::ArrayRef<__sanitizer::LoadedModule> Modules(&FakeModule,
+                                                           (&FakeModule) + 1);
+#else // ParmidaMacroDSO
   MockMemoryMappingLayout Layout;
   MemoryMappedSegment FakeSegment;
   memset(&FakeSegment, 0, sizeof(FakeSegment));
@@ -76,6 +97,7 @@ TEST(MemProf, Basic) {
       .WillRepeatedly(Return(false));
 
   EXPECT_CALL(Layout, Reset).Times(2);
+#endif // ParmidaMacroDSO
 
   MIBMapTy FakeMap;
   MemInfoBlock FakeMIB;
@@ -90,7 +112,11 @@ TEST(MemProf, Basic) {
   FakeIds[1] = PopulateFakeMap(FakeMIB, /*StackPCBegin=*/3, FakeMap);
 
   char *Ptr = nullptr;
+#if ParmidaMacroDSO
+  uint64_t NumBytes = SerializeToRawProfile(FakeMap, Modules, Ptr);
+#else // ParmidaMacroDSO
   uint64_t NumBytes = SerializeToRawProfile(FakeMap, Layout, Ptr);
+#endif // ParmidaMacroDSO
   const char *Buffer = Ptr;
 
   ASSERT_GT(NumBytes, 0ULL);
@@ -111,16 +137,32 @@ TEST(MemProf, Basic) {
   // Should be equal to the size of the raw profile header.
   EXPECT_EQ(SegmentOffset, 48ULL);
 
+#if ParmidaMacroDSO
+  // We expect only 1 segment entry, 8b for the count and 64b for SegmentEntry
+#else // ParmidaMacroDSO
   // We expect only 1 segment entry, 8b for the count and 56b for SegmentEntry
+#endif // ParmidaMacroDSO
   // in memprof_rawprofile.cpp.
+#if ParmidaMacroDSO
+  EXPECT_EQ(MIBOffset - SegmentOffset, 72ULL);
+#else // ParmidaMacroDSO
   EXPECT_EQ(MIBOffset - SegmentOffset, 64ULL);
+#endif // ParmidaMacroDSO
 
+#if ParmidaMacroDSO
+  EXPECT_EQ(MIBOffset, 120ULL);
+#else // ParmidaMacroDSO
   EXPECT_EQ(MIBOffset, 112ULL);
+#endif // ParmidaMacroDSO
   // We expect 2 mib entry, 8b for the count and sizeof(uint64_t) +
   // sizeof(MemInfoBlock) contains stack id + MeminfoBlock.
   EXPECT_EQ(StackOffset - MIBOffset, 8 + 2 * (8 + sizeof(MemInfoBlock)));
 
+#if ParmidaMacroDSO
+  EXPECT_EQ(StackOffset, 408ULL);
+#else // ParmidaMacroDSO
   EXPECT_EQ(StackOffset, 336ULL);
+#endif // ParmidaMacroDSO
   // We expect 2 stack entries, with 5 frames - 8b for total count,
   // 2 * (8b for id, 8b for frame count and 5*8b for fake frames).
   // Since this is the last section, there may be additional padding at the end
@@ -128,6 +170,15 @@ TEST(MemProf, Basic) {
   EXPECT_GE(TotalSize - StackOffset, 8ULL + 2 * (8 + 8 + 5 * 8));
 
   // ============= Check contents.
+#if ParmidaMacroDSO
+  unsigned char ExpectedSegmentBytes[72] = {
+      0x01, 0,   0,   0,   0,   0,  0, 0, // Number of entries
+      0x10, 0,   0,   0,   0,   0,  0, 0, // Start
+      0x20, 0,   0,   0,   0,   0,  0, 0, // End
+      0x0,  0,   0,   0,   0,   0,  0, 0, // Offset
+      0x20, 0,   0,   0,   0,   0,  0, 0, // BuildIdSize
+      0xC,  0x0, 0xF, 0xF, 0xE, 0xE       // BuildId
+#else // ParmidaMacroDSO
   // The Uuid field is not yet populated on Linux-Elf by the sanitizer procmaps
   // library, so we expect it to be filled with 0 for now.
   unsigned char ExpectedSegmentBytes[64] = {
@@ -136,8 +187,13 @@ TEST(MemProf, Basic) {
       0x20, 0, 0, 0, 0, 0, 0, 0, // End
       0x10, 0, 0, 0, 0, 0, 0, 0, // Offset
       0x0,                       // Uuid
+#endif // ParmidaMacroDSO
   };
+#if ParmidaMacroDSO
+  EXPECT_EQ(memcmp(Buffer + SegmentOffset, ExpectedSegmentBytes, 72), 0);
+#else // ParmidaMacroDSO
   EXPECT_EQ(memcmp(Buffer + SegmentOffset, ExpectedSegmentBytes, 64), 0);
+#endif // ParmidaMacroDSO
 
   // Check that the number of entries is 2.
   EXPECT_EQ(*reinterpret_cast<const uint64_t *>(Buffer + MIBOffset), 2ULL);

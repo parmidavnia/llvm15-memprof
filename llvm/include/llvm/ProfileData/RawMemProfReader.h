@@ -12,6 +12,10 @@
 //
 //===----------------------------------------------------------------------===//
 
+#if ParmidaMacroDSO
+// Borrow a caller-owned list of binary paths without prescribing its container.
+#include "llvm/ADT/ArrayRef.h"
+#endif // ParmidaMacroDSO
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
@@ -57,6 +61,19 @@ public:
   static Expected<std::unique_ptr<RawMemProfReader>>
   create(const Twine &Path, const StringRef ProfiledBinary,
          bool KeepName = false);
+#if ParmidaMacroDSO
+  // This reader converts runtime addresses into the MemProf records consumed
+  // by llvm-profdata. Supply every DSO whose frames should be retained; the
+  // single-binary overload above remains available to existing callers.
+  static Expected<std::unique_ptr<RawMemProfReader>>
+  create(const Twine &Path, ArrayRef<StringRef> ProfiledBinaries,
+         bool KeepName = false);
+  // Accept an already-read profile for format-dispatching callers such as
+  // show --memory. Ownership transfer also avoids trying to read stdin twice.
+  static Expected<std::unique_ptr<RawMemProfReader>>
+  create(std::unique_ptr<MemoryBuffer> Buffer,
+         ArrayRef<StringRef> ProfiledBinaries, bool KeepName = false);
+#endif // ParmidaMacroDSO
 
   using GuidMemProfRecordPair = std::pair<GlobalValue::GUID, MemProfRecord>;
   using Iterator = InstrProfIterator<GuidMemProfRecordPair, RawMemProfReader>;
@@ -101,10 +118,48 @@ public:
   }
 
 private:
+#if ParmidaMacroDSO
+  // Keep image-specific state together. The process may load several DSOs
+  // with identical symbol names, so a PC must select both its owning image
+  // and that image's debug information before we can construct a frame.
+  struct ProfiledModule {
+    // Take ownership first so symbolization never outlives the object bytes.
+    explicit ProfiledModule(object::OwningBinary<object::Binary> &&Bin)
+        : Binary(std::move(Bin)) {}
+
+    // Keep the binary and its backing buffer alive for the lifetime of the
+    // module symbolizer.
+    object::OwningBinary<object::Binary> Binary;
+    // Symbolizer created from this module's object file and DWARF context.
+    std::unique_ptr<symbolize::SymbolizableModule> Symbolizer;
+    // Build ID connects this exact binary build to its recorded runtime range.
+    // It answers where this image was loaded, not its identity across builds.
+    llvm::SmallVector<uint8_t, 20> BuildId;
+    // Stable module ID answers which library a function belongs to. Unlike
+    // BuildId, it is derived from source composition rather than generated code.
+    llvm::SmallVector<uint8_t, 16> ModuleId;
+    // The ELF-side address anchors translation from randomized runtime PCs
+    // back to the coordinates used by this image's debug information.
+    uint64_t PreferredTextSegmentAddress = 0;
+    // Runtime address range of this module's executable segment, recovered
+    // from the raw profile by matching the build ID.
+    uint64_t ProfiledTextSegmentStart = 0;
+    uint64_t ProfiledTextSegmentEnd = 0;
+  };
+
+  // Factories create an empty reader, then validate and populate all modules
+  // together. This replaces the old assumption of one constructor-owned image.
+  explicit RawMemProfReader(bool KeepName) : KeepSymbolName(KeepName) {}
+  // Open the supplied images, read mappings from DataBuffer, then symbolize
+  // stacks and assemble records. Keep raw decoding separate from image lookup.
+  Error initialize(std::unique_ptr<MemoryBuffer> DataBuffer,
+                   ArrayRef<StringRef> ProfiledBinaries);
+#else // ParmidaMacroDSO
   RawMemProfReader(object::OwningBinary<object::Binary> &&Bin, bool KeepName)
       : Binary(std::move(Bin)), KeepSymbolName(KeepName) {}
   // Initializes the RawMemProfReader with the contents in `DataBuffer`.
   Error initialize(std::unique_ptr<MemoryBuffer> DataBuffer);
+#endif // ParmidaMacroDSO
   // Read and parse the contents of the `DataBuffer` as a binary format profile.
   Error readRawProfile(std::unique_ptr<MemoryBuffer> DataBuffer);
   // Symbolize and cache all the virtual addresses we encounter in the
@@ -116,6 +171,11 @@ private:
   // `FunctionProfileData` map. A function may have allocation profile data or
   // callsite data or both.
   Error mapRawProfileToRecords();
+#if ParmidaMacroDSO
+  // Match every supplied image to its runtime text segment by build ID and
+  // establish unambiguous ranges before any address is routed to a symbolizer.
+  Error setupForSymbolization();
+#endif // ParmidaMacroDSO
 
   // A helper method to extract the frame from the IdToFrame map.
   const Frame &idToFrame(const FrameId Id) const {
@@ -124,9 +184,24 @@ private:
     return It->getSecond();
   }
 
+#if ParmidaMacroDSO
+  // Translate a PC only after its owner has been chosen; the same numerical
+  // object-relative offset may be valid in several different DSOs.
+  object::SectionedAddress getModuleOffset(uint64_t VirtualAddress,
+                                           const ProfiledModule &Module) const;
+  // Return the image owning this runtime PC, or nullptr for unlisted images.
+  // Depends on setupForSymbolization sorting the half-open executable ranges.
+  ProfiledModule *findModule(uint64_t VirtualAddress) const;
+
+  // Own all binary/debug contexts for this reader, sorted by runtime range end
+  // after setup. Object addresses stay stable while the owning pointers move.
+  SmallVector<std::unique_ptr<ProfiledModule>, 4> ProfiledModules;
+  // Used only by the mock-symbolizer unit-test constructor.
+#else // ParmidaMacroDSO
   object::SectionedAddress getModuleOffset(uint64_t VirtualAddress);
 
   object::OwningBinary<object::Binary> Binary;
+#endif // ParmidaMacroDSO
   std::unique_ptr<llvm::symbolize::SymbolizableModule> Symbolizer;
 
   // The contents of the raw profile.

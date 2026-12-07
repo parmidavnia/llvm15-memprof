@@ -4,6 +4,9 @@
 #include "llvm/ProfileData/InstrProf.h"
 #include "llvm/Support/Endian.h"
 #include "llvm/Support/EndianStream.h"
+#if ParmidaMacroDSO
+#include "llvm/Support/MD5.h"
+#endif // ParmidaMacroDSO
 
 namespace llvm {
 namespace memprof {
@@ -81,6 +84,23 @@ GlobalValue::GUID IndexedMemProfRecord::getGUID(const StringRef FunctionName) {
   return Function::getGUID(FunctionName.take_front(Pos));
 }
 
+#if ParmidaMacroDSO
+// This file implements MemProf record serialization and identity helpers.
+// A common hashing policy here lets the raw reader and any custom consumer
+// agree on module-qualified keys without altering the serialized record layout.
+GlobalValue::GUID IndexedMemProfRecord::getGUID(StringRef FunctionName,
+                                                ArrayRef<uint8_t> ModuleId) {
+  MD5 Hash;
+  // A fixed domain label separates this scheme from other MD5-based IDs.
+  // Trim the same LTO promotion suffix as the legacy name-only overload so
+  // promotion does not create a different identity for the same function.
+  Hash.update("MemProf module GUID");
+  Hash.update(ModuleId);
+  Hash.update(FunctionName.take_front(FunctionName.find(".llvm.")));
+  return Hash.final().low();
+}
+
+#endif // ParmidaMacroDSO
 Expected<MemProfSchema> readMemProfSchema(const unsigned char *&Buffer) {
   using namespace support;
 

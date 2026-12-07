@@ -14,6 +14,9 @@
 #include "llvm/ADT/Optional.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Option/ArgList.h"
+#if ParmidaMacroDSO
+#include <array>
+#endif // ParmidaMacroDSO
 
 namespace lld {
 namespace elf {
@@ -27,6 +30,13 @@ public:
   void linkerMain(ArrayRef<const char *> args);
   void addFile(StringRef path, bool withLOption);
   void addLibrary(StringRef name);
+#if ParmidaMacroDSO
+  // The driver coordinates LTO and final ELF writing. Let Writer retrieve the
+  // identity captured before optimization instead of deriving it from LTO's
+  // generated objects. nullptr means there is no BitcodeCompiler; an empty
+  // Optional means that compiler did not find a participating module identity.
+  const llvm::Optional<std::array<uint8_t, 16>> *getMemProfModuleId() const;
+#endif // ParmidaMacroDSO
 
 private:
   void createFiles(llvm::opt::InputArgList &args);

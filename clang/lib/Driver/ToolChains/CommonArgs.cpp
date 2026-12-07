@@ -5,6 +5,13 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
+#if ParmidaMacroDSO
+
+// Mock only: replace this message with the custom implementation to guard.
+#ifdef LLVM_CUSTOM_MEMPROF
+#pragma message("LLVM_CUSTOM_MEMPROF enabled: Clang driver")
+#endif
+#endif // ParmidaMacroDSO
 
 #include "CommonArgs.h"
 #include "Arch/AArch64.h"
