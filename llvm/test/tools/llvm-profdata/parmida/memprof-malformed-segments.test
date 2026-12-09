@@ -1,0 +1,22 @@
+REQUIRES: x86_64-linux, enable_parmida_macro
+
+Reject malformed segment tables before their variable-length build IDs are
+copied or passed to the symbolizer. Keep zero-length IDs valid for mappings
+without build-ID notes.
+
+RUN: %python -c "import pathlib,struct; p=bytearray(pathlib.Path(r'%p/Inputs/basic.memprofraw').read_bytes()); seg=struct.unpack_from('<Q',p,24)[0]; cases={'buildid':(seg+32,33),'large-buildid':(seg+32,2**64-1),'count':(seg,2**64-1),'range':(seg+16,0),'offset':(seg+24,2**64-1),'section':(24,len(p)+1),'size':(16,0),'short-table':(32,seg+8)}; [(lambda q,name,off,value: (struct.pack_into('<Q',q,off,value),pathlib.Path(r'%t.'+name).write_bytes(q)))(bytearray(p),name,*change) for name,change in cases.items()]; pathlib.Path(r'%t.truncated').write_bytes(p+b'x')"
+RUN: not llvm-profdata show --memory %t.buildid --profiled-binary %p/Inputs/basic.memprofexe 2>&1 | FileCheck %s --check-prefix=BUILDID
+RUN: not llvm-profdata show --memory %t.large-buildid --profiled-binary %p/Inputs/basic.memprofexe 2>&1 | FileCheck %s --check-prefix=BUILDID
+RUN: not llvm-profdata show --memory %t.count --profiled-binary %p/Inputs/basic.memprofexe 2>&1 | FileCheck %s --check-prefix=COUNT
+RUN: not llvm-profdata show --memory %t.range --profiled-binary %p/Inputs/basic.memprofexe 2>&1 | FileCheck %s --check-prefix=RANGE
+RUN: not llvm-profdata show --memory %t.offset --profiled-binary %p/Inputs/basic.memprofexe 2>&1 | FileCheck %s --check-prefix=RANGE
+RUN: not llvm-profdata show --memory %t.section --profiled-binary %p/Inputs/basic.memprofexe 2>&1 | FileCheck %s --check-prefix=BOUNDS
+RUN: not llvm-profdata show --memory %t.size --profiled-binary %p/Inputs/basic.memprofexe 2>&1 | FileCheck %s --check-prefix=BOUNDS
+RUN: not llvm-profdata show --memory %t.short-table --profiled-binary %p/Inputs/basic.memprofexe 2>&1 | FileCheck %s --check-prefix=COUNT
+RUN: not llvm-profdata show --memory %t.truncated --profiled-binary %p/Inputs/basic.memprofexe 2>&1 | FileCheck %s --check-prefix=TRUNCATED
+
+BUILDID: invalid memprof build ID size
+COUNT: invalid memprof segment count
+RANGE: invalid memprof segment range
+BOUNDS: invalid memprof section bounds
+TRUNCATED: truncated

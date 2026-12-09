@@ -78,7 +78,25 @@ Error checkBuffer(const MemoryBuffer &Buffer) {
   uint64_t TotalSize = 0;
   const char *Next = Buffer.getBufferStart();
   while (Next < Buffer.getBufferEnd()) {
+#if ParmidaMacroDSO
+    // Bound each snapshot before using its section offsets. A file can contain
+    // several snapshots, including a truncated final one.
+    const uint64_t Remaining = Buffer.getBufferEnd() - Next;
+    if (Remaining < sizeof(Header))
+      return make_error<InstrProfError>(instrprof_error::truncated);
+#endif // ParmidaMacroDSO
     auto *H = reinterpret_cast<const Header *>(Next);
+#if ParmidaMacroDSO
+    if (H->TotalSize < sizeof(Header) || H->TotalSize > Remaining ||
+        H->SegmentOffset < sizeof(Header) ||
+        H->SegmentOffset > H->MIBOffset || H->MIBOffset > H->StackOffset ||
+        H->StackOffset > H->TotalSize ||
+        H->MIBOffset - H->SegmentOffset < sizeof(uint64_t) ||
+        H->StackOffset - H->MIBOffset < sizeof(uint64_t) ||
+        H->TotalSize - H->StackOffset < sizeof(uint64_t))
+      return make_error<InstrProfError>(instrprof_error::malformed,
+                                       "invalid memprof section bounds");
+#endif // ParmidaMacroDSO
     if (H->Version != MEMPROF_RAW_VERSION) {
       return make_error<InstrProfError>(instrprof_error::unsupported_version);
     }
@@ -93,6 +111,36 @@ Error checkBuffer(const MemoryBuffer &Buffer) {
   return Error::success();
 }
 
+#if ParmidaMacroDSO
+Expected<SmallVector<SegmentEntry>> readSegmentEntries(const char *Ptr,
+                                                     const char *End) {
+  using namespace support;
+  if (End - Ptr < static_cast<ptrdiff_t>(sizeof(uint64_t)))
+    return make_error<InstrProfError>(instrprof_error::truncated);
+  const uint64_t Count = endian::readNext<uint64_t, little, unaligned>(Ptr);
+  // Divide the available space rather than multiplying an untrusted count.
+  if (Count > static_cast<uint64_t>(End - Ptr) / sizeof(SegmentEntry))
+    return make_error<InstrProfError>(instrprof_error::malformed,
+                                     "invalid memprof segment count");
+  SmallVector<SegmentEntry> Items;
+  for (uint64_t I = 0; I < Count; ++I, Ptr += sizeof(SegmentEntry)) {
+    const uint64_t Start = endian::read64le(Ptr);
+    const uint64_t EndAddress = endian::read64le(Ptr + 8);
+    const uint64_t Offset = endian::read64le(Ptr + 16);
+    const uint64_t BuildIdSize = endian::read64le(Ptr + 24);
+    // Validate before copying: SegmentEntry's copy constructor uses this size.
+    // Empty IDs are allowed for mappings that have no build-ID note.
+    if (BuildIdSize > MEMPROF_BUILDID_MAX_SIZE)
+      return make_error<InstrProfError>(instrprof_error::malformed,
+                                       "invalid memprof build ID size");
+    if (Start >= EndAddress || Offset > Start)
+      return make_error<InstrProfError>(instrprof_error::malformed,
+                                       "invalid memprof segment range");
+    Items.push_back(*reinterpret_cast<const SegmentEntry *>(Ptr));
+  }
+  return Items;
+}
+#else // ParmidaMacroDSO
 llvm::SmallVector<SegmentEntry> readSegmentEntries(const char *Ptr) {
   using namespace support;
 
@@ -105,6 +153,7 @@ llvm::SmallVector<SegmentEntry> readSegmentEntries(const char *Ptr) {
   }
   return Items;
 }
+#endif // ParmidaMacroDSO
 
 llvm::SmallVector<std::pair<uint64_t, MemInfoBlock>>
 readMemInfoBlocks(const char *Ptr) {
@@ -918,8 +967,16 @@ Error RawMemProfReader::readRawProfile(
 
     // Read in the segment information, check whether its the same across all
     // profiles in this binary file.
+#if ParmidaMacroDSO
+    auto ParsedEntries = readSegmentEntries(Next + Header->SegmentOffset,
+                                           Next + Header->MIBOffset);
+    if (!ParsedEntries)
+      return ParsedEntries.takeError();
+    const auto &Entries = *ParsedEntries;
+#else // ParmidaMacroDSO
     const llvm::SmallVector<SegmentEntry> Entries =
         readSegmentEntries(Next + Header->SegmentOffset);
+#endif // ParmidaMacroDSO
     if (!SegmentInfo.empty() && SegmentInfo != Entries) {
       // We do not expect segment information to change when deserializing from
       // the same binary profile file. This can happen if dynamic libraries are
