@@ -1421,8 +1421,10 @@ struct AAPointerInfoFloating : public AAPointerInfoImpl {
         });
         return OffsetInfoMap[NewU] == OffsetInfoMap[OldU];
       }
-      OffsetInfoMap[NewU] = OffsetInfoMap[OldU];
-      return true;
+      // Copy the offset before inserting NewU: growing the map can invalidate
+      // a reference to the existing OldU entry. The helper takes it by value.
+      bool Follow;
+      return HandlePassthroughUser(NewU.get(), OffsetInfoMap[OldU], Follow);
     };
     if (!A.checkForAllUses(UsePred, *this, AssociatedValue,
                            /* CheckBBLivenessOnly */ true, DepClassTy::OPTIONAL,
