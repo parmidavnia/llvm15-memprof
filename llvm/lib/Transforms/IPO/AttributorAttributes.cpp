@@ -3558,7 +3558,7 @@ struct AAIsDeadFloating : public AAIsDeadValueImpl {
       // the case and only the users are dead but the instruction (=call) is
       // still needed.
       if (isa<StoreInst>(I) ||
-          (isAssumedSideEffectFree(A, I) && !isa<InvokeInst>(I))) {
+          (isAssumedSideEffectFree(A, I) && !I->isTerminator())) {
         A.deleteAfterManifest(*I);
         return ChangeStatus::CHANGED;
       }
