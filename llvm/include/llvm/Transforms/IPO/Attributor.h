@@ -1191,9 +1191,11 @@ private:
 
   /// Return information about the function \p F, potentially by creating it.
   FunctionInfo &getFunctionInfo(const Function &F) {
-    FunctionInfo *&FI = FuncInfoMap[&F];
+    // Initialization can grow the map, so keep a copy of the pointer.
+    FunctionInfo *FI = FuncInfoMap.lookup(&F);
     if (!FI) {
       FI = new (Allocator) FunctionInfo();
+      FuncInfoMap[&F] = FI;
       initializeInformationCache(F, *FI);
     }
     return *FI;
